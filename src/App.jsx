@@ -584,6 +584,11 @@ function targetFromDb(r) {
 // Key used to store a monthly target in state: "Alex_2026-11"
 function targetKey(rep, month) { return `${rep}_${month}`; }
 
+// Look up a rep's target for a given month, falling back to DEFAULT_TARGETS
+function getTarget(targets, rep, month) {
+  return targets[targetKey(rep, month)] || DEFAULT_TARGETS[rep] || { revenue: 0, visits: 0, tradeRetail: 0, onCon: 0, b2b: 0 };
+}
+
 // =================== Main App ===================
 class ErrorBoundary extends React.Component {
   constructor(props) { super(props); this.state = { hasError: false, error: null }; }
@@ -721,7 +726,7 @@ function AvanteCRMApp({ currentUser, onLogout }) {
   const [loading, setLoading] = useState(true);
   const [clients, setClients] = useState([]);
   const [visits, setVisits] = useState([]);
-  const [targets, setTargets] = useState(DEFAULT_TARGETS);
+  const [targets, setTargets] = useState({});
   const [skuPrices, setSkuPrices] = useState({});
   const [prospects, setProspects] = useState([]);  // overrides for SKU prices set in Manager Portal
   const [b2bCustoms, setB2bCustoms] = useState([]); // B2B Customs production tracker rows
@@ -789,15 +794,13 @@ function AvanteCRMApp({ currentUser, onLogout }) {
           .from('targets').select('*');
         if (targetErr) throw targetErr;
 
-        let loadedTargets = { ...DEFAULT_TARGETS };
-        if (!targetRows || targetRows.length === 0) {
-          // Seed default targets
-          const seedTargets = SALES_REPS.map(rep => targetToDb(rep, DEFAULT_TARGETS[rep]));
-          const { error } = await supabase.from('targets').insert(seedTargets);
-          if (error) console.error('[seed] targets error', error);
-        } else {
+        // targets state is flat: { "Alex_2026-11": { revenue, visits, ... }, ... }
+        let loadedTargets = {};
+        if (targetRows && targetRows.length > 0) {
           targetRows.forEach(r => {
-            if (r.rep) loadedTargets[r.rep] = targetFromDb(r);
+            if (r.rep && r.month) {
+              loadedTargets[targetKey(r.rep, r.month)] = targetFromDb(r);
+            }
           });
         }
 
@@ -866,10 +869,18 @@ function AvanteCRMApp({ currentUser, onLogout }) {
 
   const persistTargets = async (next) => {
     setTargets(next);
-    for (const rep of SALES_REPS) {
-      if (next[rep]) {
+    // next is { "rep_YYYY-MM": { revenue, visits, tradeRetail, onCon, b2b } }
+    for (const key of Object.keys(next)) {
+      const [rep, month] = key.split(/_(.+)/); // split on first underscore only
+      // rep might be "Alex", month "2026-11"; but rep could have no underscore issues
+      // We stored key as targetKey(rep, month) = "${rep}_${month}"
+      // month is always "YYYY-MM" (10 chars), rep is the rest before the first "_"
+      const underscoreIdx = key.indexOf('_');
+      const repName = key.slice(0, underscoreIdx);
+      const monthStr = key.slice(underscoreIdx + 1);
+      if (repName && monthStr && next[key]) {
         await supabase.from('targets')
-          .upsert(targetToDb(rep, next[rep]), { onConflict: 'rep' });
+          .upsert(targetToDb(repName, next[key], monthStr), { onConflict: 'rep,month' });
       }
     }
   };
@@ -2565,16 +2576,19 @@ function Dashboard({ clients, visits, allVisits, targets, activeRep, setActiveRe
 
   const activeTargets = useMemo(() => {
     if (activeRep === 'All') {
-      return SALES_REPS.reduce((acc, r) => ({
-        revenue:     acc.revenue     + (targets[r]?.revenue     || 0),
-        visits:      acc.visits      + (targets[r]?.visits      || 0),
-        tradeRetail: acc.tradeRetail + (targets[r]?.tradeRetail || 0),
-        onCon:       acc.onCon       + (targets[r]?.onCon       || 0),
-        b2b:         acc.b2b         + (targets[r]?.b2b         || 0),
-      }), { revenue: 0, visits: 0, tradeRetail: 0, onCon: 0, b2b: 0 });
+      return SALES_REPS.reduce((acc, r) => {
+        const t = getTarget(targets, r, activeMonth);
+        return {
+          revenue:     acc.revenue     + (t.revenue     || 0),
+          visits:      acc.visits      + (t.visits      || 0),
+          tradeRetail: acc.tradeRetail + (t.tradeRetail || 0),
+          onCon:       acc.onCon       + (t.onCon       || 0),
+          b2b:         acc.b2b         + (t.b2b         || 0),
+        };
+      }, { revenue: 0, visits: 0, tradeRetail: 0, onCon: 0, b2b: 0 });
     }
-    return targets[activeRep] || { revenue: 0, visits: 0, tradeRetail: 0, onCon: 0, b2b: 0 };
-  }, [activeRep, targets]);
+    return getTarget(targets, activeRep, activeMonth);
+  }, [activeRep, targets, activeMonth]);
 
   const pct = (a, b) => b > 0 ? Math.min(100, Math.round((a / b) * 100)) : 0;
 
@@ -2851,10 +2865,11 @@ function Leaderboard({ clients, visits, targets }) {
   const repStats = SALES_REPS.map(rep => {
     const repVisits = visits.filter(v => v.salesRep === rep && v.date && v.date.startsWith(m));
     const monthSales = repVisits.reduce((s, v) => s + (v.saleAmount || 0), 0);
-    const target = targets[rep]?.revenue || 0;
+    const repTgt = getTarget(targets, rep, m);
+    const target = repTgt.revenue || 0;
     const pct = target > 0 ? Math.min(100, Math.round((monthSales / target) * 100)) : 0;
     const visitCount = repVisits.length;
-    const visitTarget = targets[rep]?.visits || 0;
+    const visitTarget = repTgt.visits || 0;
     const visitPct = visitTarget > 0 ? Math.min(100, Math.round((visitCount / visitTarget) * 100)) : 0;
     const sold = repVisits.filter(isSoldVisit).length;
     return { rep, monthSales, target, pct, visitCount, visitTarget, visitPct, sold };
@@ -3191,16 +3206,17 @@ function PipelineGrid({ clients }) {
 function AnnualRevenueTracker({ visits, targets }) {
   const year = new Date().getFullYear();
   const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-  const teamMonthlyTarget = Object.values(targets).reduce((s, t) => s + (t.revenue || 0), 0);
-  const annualTarget = teamMonthlyTarget * 12;
 
+  // Build per-month team targets using getTarget for each rep × month
   const monthData = months.map((m, idx) => {
     const monthStr = `${year}-${String(idx + 1).padStart(2, '0')}`;
+    const teamMonthlyTarget = SALES_REPS.reduce((s, rep) => s + (getTarget(targets, rep, monthStr).revenue || 0), 0);
     const sales = visits
       .filter(v => (v.date || '').startsWith(monthStr))
       .reduce((s, v) => s + (v.saleAmount || 0), 0);
     return { month: m, sales, target: teamMonthlyTarget };
   });
+  const annualTarget = monthData.reduce((s, m) => s + m.target, 0);
 
   const totalActual = monthData.reduce((s, m) => s + m.sales, 0);
   const pct = annualTarget > 0 ? Math.min(100, Math.round((totalActual / annualTarget) * 100)) : 0;
@@ -3310,7 +3326,6 @@ function MonthlyCloseTable({ visits, targets }) {
         </thead>
         <tbody>
           {REPS.map((rep, ri) => {
-            const repTarget = targets[rep]?.revenue || 0;
             const monthSales = months.map((m, idx) => {
               const monthStr = `${year}-${String(idx + 1).padStart(2, '0')}`;
               return visits
@@ -3319,15 +3334,19 @@ function MonthlyCloseTable({ visits, targets }) {
             });
             const totalSales = monthSales.reduce((s, v) => s + v, 0);
             const currentMonthIdx = new Date().getMonth();
+            const currentMonthStr = `${year}-${String(currentMonthIdx + 1).padStart(2, '0')}`;
+            const currentRepTarget = getTarget(targets, rep, currentMonthStr).revenue || 0;
 
             return (
               <tr key={rep} style={{ background: ri % 2 === 0 ? '#FCF7F2' : 'rgba(0,40,85,0.03)', borderBottom: '1px solid rgba(0,40,85,0.1)' }}>
                 <td style={{ padding: '10px 12px', fontFamily: 'Cinzel, serif', fontWeight: 700, color: '#002855', fontSize: 12, letterSpacing: '0.08em' }}>
                   {rep.toUpperCase()}
-                  {repTarget > 0 && <div style={{ fontSize: 9, color: '#5A7A99', fontWeight: 400, fontStyle: 'italic', marginTop: 1 }}>Target: {ZAR(repTarget)}/mo</div>}
+                  {currentRepTarget > 0 && <div style={{ fontSize: 9, color: '#5A7A99', fontWeight: 400, fontStyle: 'italic', marginTop: 1 }}>This mo: {ZAR(currentRepTarget)}</div>}
                 </td>
                 {monthSales.map((sales, idx) => {
                   const isCurrentMonth = idx === currentMonthIdx;
+                  const monthStr2 = `${year}-${String(idx + 1).padStart(2, '0')}`;
+                  const repTarget = getTarget(targets, rep, monthStr2).revenue || 0;
                   const metTarget = repTarget > 0 && sales >= repTarget;
                   return (
                     <td key={idx} style={{
@@ -3382,6 +3401,7 @@ function ManagerPortal({ targets, saveTargets, clients, visits, askConfirm, skuP
   const [skuDraftPrices, setSkuDraftPrices] = useState({});
   const [gpDraftCosts, setGpDraftCosts] = useState({});
   const [savedFlash, setSavedFlash] = useState(false);
+  const [targetMonth, setTargetMonth] = useState(monthISO()); // e.g. "2026-11"
 
   useEffect(() => { setDraft(targets); }, [targets]);
   useEffect(() => { if (skuPrices) setSkuDraftPrices(skuPrices); }, [skuPrices]);
@@ -3391,7 +3411,8 @@ function ManagerPortal({ targets, saveTargets, clients, visits, askConfirm, skuP
 
   const setField = (rep, field, value) => {
     const v = Math.max(0, Number(value) || 0);
-    setDraft(d => ({ ...d, [rep]: { ...d[rep], [field]: v } }));
+    const key = targetKey(rep, targetMonth);
+    setDraft(d => ({ ...d, [key]: { ...d[key], [field]: v } }));
   };
 
   const handleSave = async () => {
@@ -3406,7 +3427,13 @@ function ManagerPortal({ targets, saveTargets, clients, visits, askConfirm, skuP
       message: 'This restores every rep to the default revenue, visits and channel targets.',
       confirmLabel: 'RESET TARGETS',
       danger: false,
-      onConfirm: () => setDraft(DEFAULT_TARGETS),
+      onConfirm: () => {
+          const resetDraft = { ...draft };
+          SALES_REPS.forEach(rep => {
+            resetDraft[targetKey(rep, targetMonth)] = { ...DEFAULT_TARGETS[rep] };
+          });
+          setDraft(resetDraft);
+        },
     });
   };
 
@@ -3435,14 +3462,17 @@ function ManagerPortal({ targets, saveTargets, clients, visits, askConfirm, skuP
     return out;
   }, [visits, clients, m]);
 
-  // Team totals (from draft)
-  const teamTotals = useMemo(() => SALES_REPS.reduce((acc, r) => ({
-    revenue:     acc.revenue     + (draft[r]?.revenue     || 0),
-    visits:      acc.visits      + (draft[r]?.visits      || 0),
-    tradeRetail: acc.tradeRetail + (draft[r]?.tradeRetail || 0),
-    onCon:       acc.onCon       + (draft[r]?.onCon       || 0),
-    b2b:         acc.b2b         + (draft[r]?.b2b         || 0),
-  }), { revenue: 0, visits: 0, tradeRetail: 0, onCon: 0, b2b: 0 }), [draft]);
+  // Team totals (from draft for the selected target month)
+  const teamTotals = useMemo(() => SALES_REPS.reduce((acc, r) => {
+    const t = getTarget(draft, r, targetMonth);
+    return {
+      revenue:     acc.revenue     + (t.revenue     || 0),
+      visits:      acc.visits      + (t.visits      || 0),
+      tradeRetail: acc.tradeRetail + (t.tradeRetail || 0),
+      onCon:       acc.onCon       + (t.onCon       || 0),
+      b2b:         acc.b2b         + (t.b2b         || 0),
+    };
+  }, { revenue: 0, visits: 0, tradeRetail: 0, onCon: 0, b2b: 0 }), [draft, targetMonth]);
 
   // Client distribution per rep per channel
   const repBook = useMemo(() => {
@@ -3593,21 +3623,27 @@ function ManagerPortal({ targets, saveTargets, clients, visits, askConfirm, skuP
     XLSX.utils.book_append_sheet(wb, wsOrders, 'Client Order History');
 
 
-    const targetRows = SALES_REPS.map(rep => ({
-      'Sales Rep': rep,
-      'Revenue Target (R)': Number(targets[rep]?.revenue || 0).toFixed(2),
-      'Visits Target': targets[rep]?.visits || 0,
-      'Trade Visits Target': targets[rep]?.tradeRetail || 0,
-      'On-Con Visits Target': targets[rep]?.onCon || 0,
-      'B2B Visits Target': targets[rep]?.b2b || 0,
-    }));
+    const exportMonth = monthISO();
+    const targetRows = SALES_REPS.map(rep => {
+      const t = getTarget(targets, rep, exportMonth);
+      return {
+        'Sales Rep': rep,
+        'Month': exportMonth,
+        'Revenue Target (R)': Number(t.revenue || 0).toFixed(2),
+        'Visits Target': t.visits || 0,
+        'Trade Visits Target': t.tradeRetail || 0,
+        'On-Con Visits Target': t.onCon || 0,
+        'B2B Visits Target': t.b2b || 0,
+      };
+    });
     targetRows.push({
       'Sales Rep': 'TEAM TOTAL',
-      'Revenue Target (R)': SALES_REPS.reduce((s, r) => s + (targets[r]?.revenue || 0), 0).toFixed(2),
-      'Visits Target': SALES_REPS.reduce((s, r) => s + (targets[r]?.visits || 0), 0),
-      'Trade Visits Target': SALES_REPS.reduce((s, r) => s + (targets[r]?.tradeRetail || 0), 0),
-      'On-Con Visits Target': SALES_REPS.reduce((s, r) => s + (targets[r]?.onCon || 0), 0),
-      'B2B Visits Target': SALES_REPS.reduce((s, r) => s + (targets[r]?.b2b || 0), 0),
+      'Month': exportMonth,
+      'Revenue Target (R)': SALES_REPS.reduce((s, r) => s + (getTarget(targets, r, exportMonth).revenue || 0), 0).toFixed(2),
+      'Visits Target': SALES_REPS.reduce((s, r) => s + (getTarget(targets, r, exportMonth).visits || 0), 0),
+      'Trade Visits Target': SALES_REPS.reduce((s, r) => s + (getTarget(targets, r, exportMonth).tradeRetail || 0), 0),
+      'On-Con Visits Target': SALES_REPS.reduce((s, r) => s + (getTarget(targets, r, exportMonth).onCon || 0), 0),
+      'B2B Visits Target': SALES_REPS.reduce((s, r) => s + (getTarget(targets, r, exportMonth).b2b || 0), 0),
     });
     const wsTargets = XLSX.utils.json_to_sheet(targetRows);
     wsTargets['!cols'] = [{ wch: 16 }, { wch: 20 }, { wch: 18 }, { wch: 18 }, { wch: 16 }];
@@ -3629,7 +3665,7 @@ function ManagerPortal({ targets, saveTargets, clients, visits, askConfirm, skuP
       const onConCount = repVisits.filter(v => getChannel(v) === 'On-Con').length;
       const b2bCount = repVisits.filter(v => getChannel(v) === 'B2B').length;
       const sold = repVisits.filter(isSoldVisit).length;
-      const t = targets[rep] || {};
+      const t = getTarget(targets, rep, m);
       const pctOf = (a, b) => b > 0 ? ((a / b) * 100).toFixed(1) + '%' : '—';
       return {
         'Sales Rep': rep,
@@ -3872,16 +3908,30 @@ function ManagerPortal({ targets, saveTargets, clients, visits, askConfirm, skuP
 
       {/* Per-rep target editor cards */}
       <div>
-        <div className="flex items-center gap-3 mb-4">
-          <div className="w-2 h-2 bg-copper diamond-clip"></div>
-          <h2 className="font-display text-xs md:text-sm tracking-[0.2em] ink" style={{ fontWeight: 700 }}>INDIVIDUAL REP TARGETS &amp; KPI</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-2 h-2 bg-copper diamond-clip"></div>
+            <h2 className="font-display text-xs md:text-sm tracking-[0.2em] ink" style={{ fontWeight: 700 }}>INDIVIDUAL REP TARGETS &amp; KPI</h2>
+          </div>
+          {/* Month picker for target editing */}
+          <div className="flex items-center gap-2">
+            <label className="font-display text-[9px] tracking-[0.18em]" style={{ color: '#5A7A99', fontWeight: 600 }}>TARGET MONTH</label>
+            <input
+              type="month"
+              value={targetMonth}
+              onChange={e => setTargetMonth(e.target.value)}
+              className="border border-gray-300 rounded px-2 py-1 font-display text-xs"
+              style={{ color: '#002855', background: '#FCF7F2', letterSpacing: '0.05em' }}
+            />
+          </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {SALES_REPS.map(rep => (
             <RepTargetCard
-              key={rep}
+              key={rep + targetMonth}
               rep={rep}
-              draft={draft[rep]}
+              month={targetMonth}
+              draft={getTarget(draft, rep, targetMonth)}
               perf={repPerf[rep]}
               book={repBook[rep]}
               onChange={(field, val) => setField(rep, field, val)}
@@ -3929,7 +3979,7 @@ function AggregateCard({ label, value, icon: Icon, color }) {
   );
 }
 
-function RepTargetCard({ rep, draft, perf, book, onChange, onSave }) {
+function RepTargetCard({ rep, month, draft, perf, book, onChange, onSave }) {
   const [saved, setSaved] = useState(false);
 
   const handleSave = async () => {
@@ -3939,6 +3989,11 @@ function RepTargetCard({ rep, draft, perf, book, onChange, onSave }) {
   };
   // Total Visits is always the sum of Trade + On-Con + B2B — not editable
   const computedVisits = (draft?.tradeRetail || 0) + (draft?.onCon || 0) + (draft?.b2b || 0);
+  // Format month label: "2026-11" → "Nov 2026"
+  const monthLabel = month ? (() => {
+    const [y, m] = month.split('-');
+    return new Date(Number(y), Number(m) - 1, 1).toLocaleString('default', { month: 'short', year: 'numeric' });
+  })() : '';
 
   const fields = [
     { key: 'revenue',     label: 'Revenue Target', icon: DollarSign, prefix: 'R', perfKey: 'revenue',     isCurrency: true, hint: 'Monthly Rand target' },
@@ -3956,7 +4011,7 @@ function RepTargetCard({ rep, draft, perf, book, onChange, onSave }) {
           </div>
           <div>
             <h3 className="font-display text-base tracking-[0.1em] ink" style={{ fontWeight: 700 }}>{rep.toUpperCase()}</h3>
-            <p className="text-[10px] italic ocean">{book.total} clients</p>
+            <p className="text-[10px] italic ocean">{book.total} clients{monthLabel ? <> · <span className="font-display" style={{ fontWeight: 600, color: '#BC8D26' }}>{monthLabel}</span></> : null}</p>
           </div>
         </div>
         <Target className="w-4 h-4 copper" />
