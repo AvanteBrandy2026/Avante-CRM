@@ -558,9 +558,10 @@ function prospectFromDb(r) {
 function b2bCustomToDb(row) { return plannerToDb(row); }
 function b2bCustomFromDb(r) { return plannerFromDb(r); }
 
-function targetToDb(rep, t) {
+function targetToDb(rep, t, month) {
   return {
     rep,
+    month: month || null,
     revenue: t.revenue || 0,
     visits: t.visits || 0,
     trade_retail: t.tradeRetail || 0,
@@ -576,8 +577,12 @@ function targetFromDb(r) {
     tradeRetail: Number(r.trade_retail) || 0,
     onCon: Number(r.on_con) || 0,
     b2b: Number(r.b2b) || 0,
+    month: r.month || null,
   };
 }
+
+// Key used to store a monthly target in state: "Alex_2026-11"
+function targetKey(rep, month) { return `${rep}_${month}`; }
 
 // =================== Main App ===================
 class ErrorBoundary extends React.Component {
