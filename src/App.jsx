@@ -3144,7 +3144,7 @@ function XSeriesLeaderboard({ visits }) {
       {/* Footer: grand total + SKU breakdown */}
       <div style={{ borderTop: '1px solid rgba(0,40,85,0.12)', paddingTop: 10 }}>
         <div className="flex items-center justify-between mb-2">
-          <span className="font-display text-[9px] tracking-[0.2em] ocean" style={{ fontWeight: 600 }}>TEAM TOTAL · OCT–NOV {year}</span>
+          <span className="font-display text-[9px] tracking-[0.2em] ocean" style={{ fontWeight: 600 }}>TEAM TOTAL · OCT – TO DATE</span>
           <span className="font-display text-sm copper" style={{ fontWeight: 700 }}>{grandTotal} bottles</span>
         </div>
         {skuTotals.length > 0 && (
