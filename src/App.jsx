@@ -2655,7 +2655,7 @@ function Dashboard({ clients, visits, allVisits, targets, activeRep, setActiveRe
           <div className="flex items-center gap-2">
             <div className="w-2 h-2 diamond-clip" style={{ background: '#BC8D26' }}></div>
             <h2 className="font-display text-xs md:text-sm tracking-[0.2em] ink" style={{ fontWeight: 700 }}>X SERIES TRACKER</h2>
-            <span style={{ fontSize: 9, fontFamily: "'Cinzel',serif", letterSpacing: '0.15em', padding: '2px 8px', background: '#002855', color: '#DBB85E', fontWeight: 700 }}>OCT – NOV {new Date().getFullYear()}</span>
+            <span style={{ fontSize: 9, fontFamily: "'Cinzel',serif", letterSpacing: '0.15em', padding: '2px 8px', background: '#002855', color: '#DBB85E', fontWeight: 700 }}>OCT – TO DATE</span>
           </div>
           <span className="text-[9px] tracking-[0.15em] font-display ocean uppercase" style={{ fontWeight: 600 }}>Bottles Sold</span>
         </div>
@@ -2668,7 +2668,7 @@ function Dashboard({ clients, visits, allVisits, targets, activeRep, setActiveRe
           <div className="flex items-center gap-2">
             <div className="w-2 h-2 diamond-clip" style={{ background: '#BC8D26' }}></div>
             <h2 className="font-display text-xs md:text-sm tracking-[0.2em] ink" style={{ fontWeight: 700 }}>X SERIES · TOP 3 PER SKU</h2>
-            <span style={{ fontSize: 9, fontFamily: "'Cinzel',serif", letterSpacing: '0.15em', padding: '2px 8px', background: '#002855', color: '#DBB85E', fontWeight: 700 }}>OCT – NOV {new Date().getFullYear()}</span>
+            <span style={{ fontSize: 9, fontFamily: "'Cinzel',serif", letterSpacing: '0.15em', padding: '2px 8px', background: '#002855', color: '#DBB85E', fontWeight: 700 }}>OCT – TO DATE</span>
           </div>
           <span className="text-[9px] tracking-[0.15em] font-display ocean uppercase" style={{ fontWeight: 600 }}>Bottles</span>
         </div>
@@ -2930,9 +2930,15 @@ const X_SERIES_SKUS = [
 // Rep colours — consistent across both charts
 const REP_COLOURS = ['#BC8D26', '#002855', '#5A7A99', '#2d8659', '#CC233A', '#9BAEC8'];
 
+// X Series tracking window: 1 Oct (most recent October) through to date — no end cut-off
+function xSeriesSinceDate() {
+  const now = new Date();
+  const y = now.getMonth() >= 9 ? now.getFullYear() : now.getFullYear() - 1; // month index 9 = October
+  return `${y}-10-01`;
+}
+
 function XSeriesSkuChart({ visits }) {
-  const year = new Date().getFullYear();
-  const months = [`${year}-10`, `${year}-11`];
+  const since = xSeriesSinceDate();
   const xSkuIds = new Set(X_SERIES_SKUS.map(s => s.id));
 
   // Build: skuId -> { label, total, top3: [{rep, qty, colour}] }
@@ -2940,7 +2946,7 @@ function XSeriesSkuChart({ visits }) {
   X_SERIES_SKUS.forEach(s => { skuMap[s.id] = { label: s.label, repQty: {} }; });
 
   visits.forEach(v => {
-    if (!months.some(m => (v.date || '').startsWith(m))) return;
+    if (!v.date || v.date < since) return;
     const rep = v.salesRep;
     (v.items || []).forEach(it => {
       if (!xSkuIds.has(it.skuId)) return;
@@ -2963,7 +2969,7 @@ function XSeriesSkuChart({ visits }) {
     .sort((a, b) => b.total - a.total);
 
   if (skuData.length === 0) {
-    return <p style={{ fontSize: 11, fontStyle: 'italic', color: '#5A7A99', textAlign: 'center', padding: '24px 0' }}>No X Series sales logged yet for Oct–Nov.</p>;
+    return <p style={{ fontSize: 11, fontStyle: 'italic', color: '#5A7A99', textAlign: 'center', padding: '24px 0' }}>No X Series sales logged yet since 1 October.</p>;
   }
 
   const maxTotal = Math.max(...skuData.map(s => s.total), 1);
@@ -3036,9 +3042,8 @@ function XSeriesSkuChart({ visits }) {
 function XSeriesLeaderboard({ visits }) {
   const [expandedRep, setExpandedRep] = React.useState(null);
 
-  // Count X Series bottles per rep across Oct + Nov of the current year
-  const year = new Date().getFullYear();
-  const months = [`${year}-10`, `${year}-11`];
+  // Count X Series bottles per rep from 1 Oct to date
+  const since = xSeriesSinceDate();
   const xSkuIds = new Set(X_SERIES_SKUS.map(s => s.id));
 
   const repTotals = SALES_REPS.map(rep => {
@@ -3049,7 +3054,7 @@ function XSeriesLeaderboard({ visits }) {
 
     visits.forEach(v => {
       if (v.salesRep !== rep) return;
-      if (!months.some(m => (v.date || '').startsWith(m))) return;
+      if (!v.date || v.date < since) return;
       (v.items || []).forEach(it => {
         if (!xSkuIds.has(it.skuId)) return;
         const qty = Number(it.qty) || 0;
